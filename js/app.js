@@ -3,7 +3,7 @@
 // to Supabase then reload the cache.
 import { CONFIGURED } from './supabase.js';
 import { supabase } from './supabase.js';
-import { sendMagicLink, signOut, resolveHouseholdId, joinHousehold, currentUser } from './auth.js';
+import { sendMagicLink, verifyCode, signOut, resolveHouseholdId, joinHousehold, currentUser } from './auth.js';
 import * as db from './db.js';
 import { parseFile, merchKey } from './parse.js';
 import * as NW from './networth.js';
@@ -79,15 +79,34 @@ function showError(e){ app.innerHTML=`<div class="center"><div class="card" styl
 function renderSignIn(){
   app.innerHTML=`<div class="center"><div class="card" style="max-width:420px;text-align:center">
     <h3 style="margin-top:0">Shah Financial Insights</h3>
-    <p class="muted" style="margin:8px 0 16px">Sign in with your email — we'll send a one-tap magic link. Your household shares the same data.</p>
-    <input id="email" type="email" placeholder="you@email.com" style="width:100%;margin:8px 0">
-    <button class="btn pri" style="width:100%" onclick="SI.signIn()">Send magic link</button>
+    <p class="muted" style="margin:8px 0 16px">Sign in with your email — we'll send a sign-in code (and link). Your household shares the same data.</p>
+    <input id="email" type="email" placeholder="you@email.com" style="width:100%;margin:8px 0" onkeydown="if(event.key==='Enter')SI.signIn()">
+    <button id="sendbtn" class="btn pri" style="width:100%" onclick="SI.signIn()">Email me a code</button>
+    <div id="codebox" style="display:none">
+      <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="Code from email" style="width:100%;margin:8px 0;text-align:center;letter-spacing:4px" onkeydown="if(event.key==='Enter')SI.verify()">
+      <button class="btn pri" style="width:100%" onclick="SI.verify()">Sign in</button>
+    </div>
     <div id="authmsg" class="muted" style="margin-top:10px"></div>
+    <a id="havecode" href="#" class="muted" style="display:inline-block;margin-top:8px;font-size:13px" onclick="event.preventDefault();SI.showCode()">I already have a code</a>
   </div></div>`;
+}
+function showCode(msg){
+  $('#codebox').style.display=''; $('#sendbtn').textContent='Resend code'; $('#sendbtn').classList.remove('pri');
+  $('#havecode').style.display='none'; if(msg) $('#authmsg').textContent=msg;
+  $('#code').focus();
 }
 async function signIn(){
   const email=$('#email').value.trim(); if(!email){return;}
-  try{ await sendMagicLink(email); $('#authmsg').textContent='Check your email for the sign-in link.'; }
+  const btn=$('#sendbtn'); btn.disabled=true;
+  try{ await sendMagicLink(email); showCode('Check your email — enter the code here, or tap the link.'); }
+  catch(e){ $('#authmsg').textContent='Error: '+e.message+(/rate limit/i.test(e.message)?' — if you already received an email, use its code.':''); if(/rate limit/i.test(e.message)) showCode(); }
+  finally{ btn.disabled=false; }
+}
+async function verify(){
+  const email=$('#email').value.trim(), token=$('#code').value.replace(/\s/g,'');
+  if(!email){ $('#authmsg').textContent='Enter your email first.'; return; }
+  if(!token) return;
+  try{ $('#authmsg').textContent='Signing in…'; await verifyCode(email, token); }   // onAuthStateChange -> start()
   catch(e){ $('#authmsg').textContent='Error: '+e.message; }
 }
 let STARTED=false;
@@ -1287,7 +1306,7 @@ const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',
 const enc=s=>String(s).replace(/'/g,"\\'");
 
 // expose handlers for inline onclick
-window.SI={ go, signIn, signOut:()=>signOut().then(()=>location.reload()),
+window.SI={ go, signIn, verify, showCode, signOut:()=>signOut().then(()=>location.reload()),
   setAcct:v=>{acct=v;render();}, setMonth:v=>{month=v;render();}, search:v=>{txSearch=v.toLowerCase();txView();}, flag:v=>{txFlag=v;txView();}, txdir:v=>{txDir=v;txView();}, txsort:v=>{txSort=v;txView();}, catfilter:v=>{drillCat=v;txView();}, drill:c=>{drillCat=c;go('transactions');}, anWin:n=>{anWin=n;insightsView();}, suggestCommit, setIncome, setClaims,
   open:openSheet, close:closeSheet, setCat, addCat:addCatAssign, toggle:toggleFlag, hide:toggleHidden, del, approve, approveAll, deleteReview, clearAll,
   connect:connectFolder, scan:scanDelta, manageCats:openCatManager, saveCats:saveCatManager, routeTx, routeCat,

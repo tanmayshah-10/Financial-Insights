@@ -1,4 +1,4 @@
-// auth.js — Supabase email magic-link sign-in + household resolution.
+// auth.js — Supabase email sign-in (magic link or one-time code) + household resolution.
 import { supabase, currentUser } from './supabase.js';
 
 // Send a magic link to the user's email (passwordless).
@@ -7,6 +7,13 @@ export async function sendMagicLink(email) {
     email,
     options: { emailRedirectTo: window.location.href.split('#')[0] },
   });
+  if (error) throw error;
+}
+
+// Verify the one-time code from the same email (works in any browser/device,
+// unlike the link, which signs in whichever browser opens it).
+export async function verifyCode(email, token) {
+  const { error } = await supabase.auth.verifyOtp({ email, token, type: 'email' });
   if (error) throw error;
 }
 
