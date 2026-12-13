@@ -135,7 +135,7 @@ async function reload(){
 }
 
 const AREAS=[['home','Home'],['cashflow','Cash Flow'],['wealth','Wealth'],['protection','Protection'],['plan','Plan'],['ask','Ask'],['settings','Settings']];
-const CF_TABS=['overview','insights','transactions','review','import'];
+const CF_TABS=['overview','upcoming','insights','transactions','review','import'];
 const mountEl=()=>AREA==='cashflow'?'#cfbody':'#view';
 function renderShell(){
   app.innerHTML=`<div class="top"><div class="topin">
@@ -171,10 +171,10 @@ function render(){
 }
 function cashflowView(){
   const rc=M.tx.filter(t=>t.review).length;
-  const sub=[['overview','Money in/out'],['insights','Analysis'],['transactions','Transactions'],['review','Review'],['import','Import']];
+  const sub=[['overview','Money in/out'],['upcoming','Upcoming'],['insights','Analysis'],['transactions','Transactions'],['review','Review'],['import','Import']];
   $('#view').innerHTML=`<div class="subnav">${sub.map(([t,l])=>`<button class="${TAB===t?'on':''}" onclick="SI.go('${t}')">${l}${t==='review'&&rc?` · ${rc}`:''}</button>`).join('')}</div><div id="cfbody"></div>`;
-  if(!M.tx.length && TAB!=='import' && TAB!=='review'){ $('#cfbody').innerHTML=empty(); return; }
-  ({overview:overviewView,insights:insightsView,transactions:txView,review:reviewView,import:importView}[TAB]||overviewView)();
+  if(!M.tx.length && TAB!=='import' && TAB!=='review' && TAB!=='upcoming'){ $('#cfbody').innerHTML=empty(); return; }
+  ({overview:overviewView,upcoming:upcomingView,insights:insightsView,transactions:txView,review:reviewView,import:importView}[TAB]||overviewView)();
 }
 const empty=()=>`<div class="card" style="text-align:center;padding:44px"><h3>No transactions yet</h3><p class="muted" style="margin:6px 0 18px">Import your statements to see where your money goes.</p><button class="btn pri" onclick="SI.go('import')">Import statements</button></div>`;
 const monthOpts=()=>{const ms=[...new Set(counted().map(t=>t.txn_date.slice(0,7)))].sort().reverse();return `<option value="all">All months</option>`+ms.map(m=>`<option value="${m}" ${month===m?'selected':''}>${fmtMonth(m)}</option>`).join('');};
@@ -305,15 +305,77 @@ function cashflowAnalysisHTML(){
     bigs.forEach(t=>h+=`<tr onclick="SI.open('${t.id}')" style="cursor:pointer"><td style="white-space:nowrap">${dfull(t.txn_date)}</td><td>${esc(merchOf(t))}</td><td>${catOf(t)}</td><td class="num">${sgd0(t.amount)}</td></tr>`);h+=`</tbody></table></div>`;}
   return h;
 }
+// ---- upcoming payments, subscriptions & save-ahead (commitments with kind/next_due/status) ----
+const STEP={monthly:1,quarterly:3,'every-4-months':4,'half-yearly':6,yearly:12};
+const KINDS=['payment','subscription','trip','investment'];
+const isoD=d=>{const p=n=>String(n).padStart(2,'0');return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate());};
+const parseD=s=>{const[y,m,d]=s.split('-').map(Number);return new Date(y,m-1,d);};
+const addMo=(d,n)=>{const r=new Date(d.getFullYear(),d.getMonth()+n,1);const last=new Date(r.getFullYear(),r.getMonth()+1,0).getDate();r.setDate(Math.min(d.getDate(),last));return r;};
+const daysTo=s=>Math.round((parseD(s)-parseD(today()))/864e5);
+// every dated occurrence of a commitment between two ISO dates (inclusive)
+function occurrences(c,from,to){ const out=[]; const anchor=c.next_due||c.due_date; if(!anchor) return out;
+  const step=STEP[c.cadence]; let d=parseD(anchor);
+  if(!step||c.cadence==='one-off'){ const s=isoD(d); if(s>=from&&s<=to) out.push(s); return out; }
+  const base=d; let k=0; while(isoD(addMo(base,k*step))<from&&k<600) k++;
+  for(let n=0;n<120;n++,k++){ const x=isoD(addMo(base,k*step)); if(x>to) break; out.push(x); }
+  return out; }
+function nextDue(c){ const t=today(); const o=occurrences(c,t,isoD(addMo(parseD(t),36))); return o[0]||null; }
+const sizeBand=v=>v>3000?['Big','var(--neg)']:v>=500?['Medium','#c67c12']:['Small','var(--ink-3)'];
+const tbc=c=>c.status&&c.status!=='confirmed';
+const kindOf=c=>c.kind||'payment';
+function upcomingRows(days){ const t=today(), end=isoD(new Date(parseD(t).getTime()+days*864e5)); const rows=[];
+  pf(M.commitments).filter(c=>c.active!==false).forEach(c=>occurrences(c,t,end).forEach(d=>rows.push({c,d,sgd:toSGD(c.amount,c.currency)})));
+  return rows.sort((a,b)=>a.d.localeCompare(b.d)); }
+function upcomingTable(rows){ if(!rows.length) return `<div class="caption muted">Nothing dated in this window.</div>`;
+  let h=`<table><thead><tr><th>Due</th><th>What</th><th>Category</th><th class="num">Amount</th></tr></thead><tbody>`;
+  rows.forEach(({c,d,sgd})=>{ const [b,col]=sizeBand(sgd); const n=daysTo(d);
+    h+=`<tr onclick="SI.editEntity('commitment','${c.id}')" style="cursor:pointer"><td style="white-space:nowrap">${dfull(d)}<div class="caption muted">${n===0?'today':n===1?'tomorrow':'in '+n+' days'}</div></td>
+      <td>${esc(c.label)}${tbc(c)?` <span class="chip">${esc(c.status)}</span>`:''}</td><td class="caption">${esc(c.category||'—')}</td>
+      <td class="num">${c.amount?sgd0(sgd):'—'}<div class="caption" style="color:${col}">${b}</div></td></tr>`; });
+  return h+`</tbody></table>`; }
+function homeUpcomingCard(){ const rows=upcomingRows(30); if(!pf(M.commitments).length) return '';
+  const tot=rows.reduce((s,r)=>s+r.sgd,0);
+  return `<div class="card"><div style="display:flex;justify-content:space-between;align-items:center"><h2 style="margin:0">Next 30 days</h2><button class="btn sm" onclick="SI.go('upcoming')">All upcoming →</button></div>
+    <p class="caption muted" style="margin:4px 0 8px">${rows.length} payment(s), about ${sgd0(tot)} in total.</p>${upcomingTable(rows.slice(0,8))}</div>`; }
+function subscriptionsCard(){ const subs=pf(M.commitments).filter(c=>c.active!==false&&kindOf(c)==='subscription');
+  if(!subs.length) return '';
+  const perYr=c=>{const s=STEP[c.cadence];return s?toSGD(c.amount,c.currency)*12/s:toSGD(c.amount,c.currency);};
+  const tot=subs.reduce((s,c)=>s+perYr(c),0);
+  let h=`<div class="card"><h2>Subscriptions</h2><p class="caption muted" style="margin:-2px 0 8px">About ${sgd0(tot)} a year across ${subs.length}. Cancel what you don't use before the next charge.</p>
+    <table><thead><tr><th>Service</th><th>How often</th><th>Next charge</th><th class="num">Per year</th></tr></thead><tbody>`;
+  subs.sort((a,b)=>perYr(b)-perYr(a)).forEach(c=>{ const nd=nextDue(c);
+    h+=`<tr onclick="SI.editEntity('commitment','${c.id}')" style="cursor:pointer"><td>${esc(c.label)}${tbc(c)?` <span class="chip">${esc(c.status)}</span>`:''}</td><td class="caption">${esc(c.cadence)}</td><td class="caption">${nd?dfull(nd):'—'}</td><td class="num">${c.amount?sgd0(perYr(c)):'—'}</td></tr>`; });
+  return h+`</tbody></table></div>`; }
+function saveAheadCard(){ const t=today();
+  const big=pf(M.commitments).filter(c=>c.active!==false&&(kindOf(c)==='trip'||kindOf(c)==='investment'||(c.cadence==='one-off'&&toSGD(c.amount,c.currency)>3000)));
+  if(!big.length) return '';
+  let h=`<div class="card"><h2>Save ahead for big expenses</h2><p class="caption muted" style="margin:-2px 0 8px">How much to put aside each month so the money is ready before each one.</p>
+    <table><thead><tr><th>What</th><th>When</th><th class="num">Budget</th><th class="num">Set aside / mo</th></tr></thead><tbody>`;
+  big.map(c=>({c,d:nextDue(c)})).sort((a,b)=>(a.d||'9999').localeCompare(b.d||'9999')).forEach(({c,d})=>{ const amt=toSGD(c.amount,c.currency);
+    const mos=d?Math.max(1,(parseD(d).getFullYear()-parseD(t).getFullYear())*12+parseD(d).getMonth()-parseD(t).getMonth()):null;
+    const per=amt&&mos?amt/mos:null;
+    h+=`<tr onclick="SI.editEntity('commitment','${c.id}')" style="cursor:pointer"><td>${esc(c.label)}${tbc(c)?` <span class="chip">${esc(c.status)}</span>`:''}<div class="caption muted">${esc(c.notes||'')}</div></td>
+      <td class="caption" style="white-space:nowrap">${d?dfull(d)+'<br>'+mos+' mo away':'no date yet'}</td><td class="num">${amt?sgd0(amt):'<span class="caption">budget needed</span>'}</td><td class="num">${per?sgd0(per):'—'}</td></tr>`; });
+  return h+`</tbody></table></div>`; }
+function upcomingView(){
+  if(!pf(M.commitments).length){ $(mountEl()).innerHTML=`<div class="card"><div class="flag info"><span class="ic2">🗓️</span><span>No upcoming payments yet. <b>+ Add</b> one, or run <code>supabase/schema-commitments.sql</code> if the table is missing.</span></div><button class="btn sm pri" onclick="SI.addEntity('commitment')">+ Add</button></div>`; return; }
+  const rows=upcomingRows(60), soon=rows.filter(r=>daysTo(r.d)<=7);
+  let h='';
+  if(soon.length) h+=`<div class="card">${soon.map(({c,d,sgd})=>`<div class="flag warn"><span class="ic2">⏰</span><span><b>${esc(c.label)}</b>${c.amount?' · '+sgd0(sgd):''} due ${dfull(d)}${tbc(c)?' ('+esc(c.status)+')':''}.</span></div>`).join('')}</div>`;
+  h+=`<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><h2 style="margin:0">Next 60 days</h2><button class="btn sm pri" onclick="SI.addEntity('commitment')">+ Add</button></div>
+    <p class="caption muted" style="margin:4px 0 8px">Small under SGD 500 · Medium 500 to 3,000 · Big over 3,000. Tap a row to edit or confirm it.</p>${upcomingTable(rows)}</div>`;
+  h+=saveAheadCard()+subscriptionsCard();
+  $(mountEl()).innerHTML=h; }
 // ---- commitments: calendar + flexible funding ----
 const FUND={salary:'Salary (monthly)',bonus:'Bonus (periodic)',investments:'Investments',other:'Other income'};
 const FUNDC={salary:'#1D9E75',bonus:'#5DCAA5',investments:'#7F77DD',other:'#B4B2A9'};
 function nextMonths(n){ const d=new Date(),out=[]; for(let i=0;i<n;i++){ const m=new Date(d.getFullYear(),d.getMonth()+i,1); out.push({y:m.getFullYear(),m:m.getMonth()+1}); } return out; }
 function occursIn(c,y,m){ const mm=Array.isArray(c.months)?c.months.map(Number):[];
   if(c.cadence==='monthly') return true;
+  if(c.next_due){ const mm2=String(m).padStart(2,'0'); return occurrences(c,`${y}-${mm2}-01`,`${y}-${mm2}-31`).length>0; }
   if(c.due_date){ const p=c.due_date.split('-').map(Number); return p[0]===y&&p[1]===m; }
   return mm.includes(m); }
-function cadenceLabel(c){ const mm=Array.isArray(c.months)?c.months:[]; if(c.cadence==='monthly')return 'every month'; if(c.due_date)return dfull(c.due_date); if(mm.length)return `${c.cadence} · ${mm.map(x=>MN[x-1]).join(', ')}`; return c.cadence||'—'; }
+function cadenceLabel(c){ const mm=Array.isArray(c.months)?c.months:[]; if(c.cadence==='monthly')return 'every month'; if(c.next_due){const nd=nextDue(c);return `${c.cadence} · next ${nd?dfull(nd):'—'}`;} if(c.due_date)return dfull(c.due_date); if(mm.length)return `${c.cadence} · ${mm.map(x=>MN[x-1]).join(', ')}`; return c.cadence||'—'; }
 function commitmentCalendar(){ const cs=pf(M.commitments).filter(c=>c.active!==false);
   return nextMonths(12).map(w=>{ const items=cs.filter(c=>occursIn(c,w.y,w.m)); return {...w, items, total:items.reduce((s,c)=>s+toSGD(c.amount,c.currency),0)}; }); }
 function calendarHTML(rows){ const max=Math.max(1,...rows.map(r=>r.total));
@@ -750,7 +812,10 @@ const EDITORS={
     {k:'label',l:'What (e.g. School fees, Holiday)',t:'text'},
     {k:'category',l:'Category',t:'cat'},
     {k:'amount',l:'Typical amount / occurrence',t:'number'},{k:'currency',l:'Currency',t:'ccy'},
-    {k:'cadence',l:'How often',t:'select',opts:['monthly','quarterly','half-yearly','yearly','one-off']},
+    {k:'kind',l:'Type',t:'select',opts:KINDS},
+    {k:'cadence',l:'How often',t:'select',opts:['monthly','quarterly','every-4-months','half-yearly','yearly','one-off']},
+    {k:'next_due',l:'Next due date',t:'date'},
+    {k:'status',l:'Status',t:'select',opts:['confirmed','estimate','to confirm']},
     {k:'months',l:'Typical month(s)',t:'months'},
     {k:'due_date',l:'Exact date (one-offs)',t:'date'},
     {k:'funding',l:'Funded from',t:'select',opts:['salary','bonus','investments','other']},
@@ -839,6 +904,7 @@ function homeView(){
   // allocation
   if(alloc.length){ h+=`<div class="card"><h2>Wealth allocation</h2>${donut(alloc, nw.holdings)}
     ${topPct>40?`<p class="caption" style="margin-top:10px"><span class="dotmark" style="background:${RAMP[0]}"></span><span class="val-neg">${topAlloc[0]}</span> is ${topPct}% of invested wealth — concentration to watch.</p>`:''}</div>`; }
+  h+=homeUpcomingCard();
   // goals
   if(goals.length){ h+=`<div class="card"><h2>Goals</h2>${goals.map(g=>goalBar(g)).join('')}</div>`; }
   // net worth trend
